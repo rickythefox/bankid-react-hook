@@ -20,7 +20,7 @@ async function fetchData(
 }
 
 export function useBankID(baseUrl: string) {
-  baseUrl = baseUrl.replace(/\/$/, "");
+  const startUrl = baseUrl.replace(/\/$/, "");
   const [state, dispatch] = useReducer(reducer, { status: Status.None });
   // Requests go to the URL the login was started with, so a later baseUrl change never sends this orderRef elsewhere.
   const { status, baseUrl: loginUrl = "", orderRef = "", qr, withQr, userData, autoStartToken, errorMessage } = state;
@@ -114,13 +114,13 @@ export function useBankID(baseUrl: string) {
       if (!canStart) return false;
 
       if (initialOrderRef) {
-        dispatch({ type: ActionType.ContinueLogin, baseUrl, orderRef: initialOrderRef });
+        dispatch({ type: ActionType.ContinueLogin, baseUrl: startUrl, orderRef: initialOrderRef });
       } else {
-        dispatch({ type: ActionType.StartLogin, baseUrl });
+        dispatch({ type: ActionType.StartLogin, baseUrl: startUrl });
       }
       return true;
     },
-    [baseUrl, canStart],
+    [startUrl, canStart],
   );
 
   const canCancel = isStarting || collecting;

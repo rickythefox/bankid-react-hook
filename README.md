@@ -12,6 +12,9 @@ A React hook for using the Swedish BankID.
 
 Adapt to your own backend implementation.
 
+### Development
+Needs Node.js 22.12 or later and pnpm. The versions used are in `.tool-versions`; with [asdf](https://asdf-vm.com), run `asdf install`.
+
 ### Running the demo
 Uses vite for bundling, pnpm for package management.
 

@@ -3,20 +3,29 @@ on:
   push:
     branches:
       - master
+  pull_request:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['22', '24', '26']
     steps:
-      - uses: actions/checkout@v3
-      - uses: pnpm/action-setup@v2
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
-          version: 8
-      - name: Use Node.js 20.x
-        uses: actions/setup-node@v3
+          cache: true
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v7
         with:
-          node-version: '20.x'
-          cache: 'pnpm'
+          node-version: ${{ matrix.node-version }}
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm -r lint
+      - name: Typecheck
+        run: pnpm --filter bankid-react-hook typecheck
       - name: Run tests
         run: pnpm test
+      - name: Build
+        run: pnpm build:package && pnpm build:demo

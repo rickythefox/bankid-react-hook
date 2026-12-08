@@ -30,7 +30,7 @@ const USER = {
 };
 
 let server: ReturnType<typeof setupServer>;
-let fetchSpy: MockInstance<Parameters<typeof fetch>, ReturnType<typeof fetch>>;
+let fetchSpy: MockInstance<typeof fetch>;
 
 beforeAll(() => {
   server = setupServer(...defaultHandlers);
