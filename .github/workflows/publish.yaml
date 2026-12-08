@@ -2,28 +2,47 @@ name: Publish Package to npmjs
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to publish (e.g. 0.2.1)'
+        required: true
 permissions:
   id-token: write # npm trusted publishing (OIDC)
   contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Check tag, commit and package version
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
+          test "$(node -p 'require("./packages/usebankid/package.json").version')" = "$TAG"
+          echo "Publishing $TAG from $(git rev-parse HEAD)"
       - uses: pnpm/action-setup@v2
         with:
           version: 8
-      # Trusted publishing needs Node >= 22.14 and npm >= 11.5.1
+      # Tests run on Node 20 like the CI workflow: on Node 24 the jsdom test environment's
+      # AbortSignal is rejected by Node's fetch.
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.x'
-          registry-url: 'https://registry.npmjs.org'
+          node-version: '20.x'
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Run tests
         run: pnpm vitest run
       - name: Build
         run: pnpm build:package
+      # Trusted publishing needs Node >= 22.14 and npm >= 11.5.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          registry-url: 'https://registry.npmjs.org'
       - name: Publish to npm
         working-directory: packages/usebankid
         run: npm publish
