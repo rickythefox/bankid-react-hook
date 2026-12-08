@@ -16,6 +16,8 @@ export enum ActionType {
 
 export type State = {
   status: Status;
+  /** Backend URL, fixed when the login starts. */
+  baseUrl?: string;
   orderRef?: string;
   qr?: string;
   /** True when the order was started here, so a QR code must be refreshed while waiting for the user. */
@@ -28,8 +30,8 @@ export type State = {
 };
 
 type Action =
-  | { type: ActionType.StartLogin }
-  | { type: ActionType.ContinueLogin; orderRef: string }
+  | { type: ActionType.StartLogin; baseUrl: string }
+  | { type: ActionType.ContinueLogin; baseUrl: string; orderRef: string }
   | { type: ActionType.UpdateAuthenticationData; autoStartToken: string; orderRef: string; qr: string }
   | { type: ActionType.UpdateQr; qr: string }
   | { type: ActionType.UserSign }
@@ -49,9 +51,9 @@ export function isCollecting(status: Status) {
 export function reducer(state: State, action: Action): State {
   switch (action.type) {
     case ActionType.StartLogin:
-      return { status: Status.Starting };
+      return { status: Status.Starting, baseUrl: action.baseUrl };
     case ActionType.ContinueLogin:
-      return { status: Status.Polling, orderRef: action.orderRef, withQr: false };
+      return { status: Status.Polling, baseUrl: action.baseUrl, orderRef: action.orderRef, withQr: false };
     case ActionType.UpdateAuthenticationData:
       if (state.status !== Status.Starting) return state;
       return {

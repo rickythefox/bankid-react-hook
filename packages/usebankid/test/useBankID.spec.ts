@@ -245,6 +245,23 @@ describe("useBankID", () => {
     expect(fetchSpy.mock.calls.length).toBe(callCount);
   });
 
+  it("keeps using the start URL when baseUrl changes during login", async () => {
+    const { result, rerender } = renderHook(({ url }) => useBankID(url), { initialProps: { url: BASE_URL } });
+
+    await startAndWaitForPolling(result);
+    rerender({ url: "https://other.example/api" });
+
+    await advance(2000);
+    expect(calls("collect")).toBe(1);
+    expect(calls("qr")).toBe(2);
+
+    act(() => void result.current.cancel());
+    await vi.waitFor(() => expect(result.current.loginStatus).toBe(Status.Cancelled));
+
+    const urls = fetchSpy.mock.calls.map(([input]) => String(input));
+    expect(urls.filter((url) => !url.startsWith(`${BASE_URL}/`))).toEqual([]);
+  });
+
   it.each([
     ["network error", authenticateNetworkError],
     ["401 response", authenticate401Error],

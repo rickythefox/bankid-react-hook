@@ -22,7 +22,8 @@ async function fetchData(
 export function useBankID(baseUrl: string) {
   baseUrl = baseUrl.replace(/\/$/, "");
   const [state, dispatch] = useReducer(reducer, { status: Status.None });
-  const { status, orderRef = "", qr, withQr, userData, autoStartToken, errorMessage } = state;
+  // Requests go to the URL the login was started with, so a later baseUrl change never sends this orderRef elsewhere.
+  const { status, baseUrl: loginUrl = "", orderRef = "", qr, withQr, userData, autoStartToken, errorMessage } = state;
 
   const isStarting = status === Status.Starting;
   const collecting = isCollecting(status);
@@ -35,7 +36,7 @@ export function useBankID(baseUrl: string) {
   useEffect(() => {
     if (!isStarting) return;
     const controller = new AbortController();
-    fetchData(`${baseUrl}/authenticate`, controller.signal, { method: "POST" })
+    fetchData(`${loginUrl}/authenticate`, controller.signal, { method: "POST" })
       .then((data) => {
         if (controller.signal.aborted) return;
         dispatch({
@@ -50,13 +51,13 @@ export function useBankID(baseUrl: string) {
         dispatch({ type: ActionType.Error, error, errorMessage: "Error when calling authenticate" });
       });
     return () => controller.abort();
-  }, [baseUrl, isStarting]);
+  }, [loginUrl, isStarting]);
 
   useEffect(() => {
     if (!collecting) return;
     const controller = new AbortController();
     const interval = setInterval(() => {
-      fetchData(`${baseUrl}/collect`, controller.signal, undefined, { orderRef })
+      fetchData(`${loginUrl}/collect`, controller.signal, undefined, { orderRef })
         .then((data) => {
           if (controller.signal.aborted) return;
           if (data.status === "complete") {
@@ -76,13 +77,13 @@ export function useBankID(baseUrl: string) {
       clearInterval(interval);
       controller.abort();
     };
-  }, [baseUrl, orderRef, collecting]);
+  }, [loginUrl, orderRef, collecting]);
 
   useEffect(() => {
     if (!generatingQrCodes) return;
     const controller = new AbortController();
     const interval = setInterval(() => {
-      fetchData(`${baseUrl}/qr`, controller.signal, undefined, { orderRef })
+      fetchData(`${loginUrl}/qr`, controller.signal, undefined, { orderRef })
         .then((data) => {
           if (controller.signal.aborted) return;
           dispatch({ type: ActionType.UpdateQr, qr: data.qr });
@@ -96,16 +97,16 @@ export function useBankID(baseUrl: string) {
       clearInterval(interval);
       controller.abort();
     };
-  }, [baseUrl, orderRef, generatingQrCodes]);
+  }, [loginUrl, orderRef, generatingQrCodes]);
 
   useEffect(() => {
     if (!isCancelling) return;
     // Not aborted on cleanup: the order must be cancelled at the backend even if the component unmounts.
     // A response that arrives late is ignored by the reducer.
-    fetchData(`${baseUrl}/cancel`, undefined, { method: "POST" }, { orderRef })
+    fetchData(`${loginUrl}/cancel`, undefined, { method: "POST" }, { orderRef })
       .then(() => dispatch({ type: ActionType.LoginCancelled }))
       .catch((error) => dispatch({ type: ActionType.Error, error, errorMessage: "Error when calling cancel" }));
-  }, [baseUrl, orderRef, isCancelling]);
+  }, [loginUrl, orderRef, isCancelling]);
 
   const canStart = [Status.None, Status.Failed, Status.Cancelled].includes(status);
   const start = useCallback(
@@ -113,13 +114,13 @@ export function useBankID(baseUrl: string) {
       if (!canStart) return false;
 
       if (initialOrderRef) {
-        dispatch({ type: ActionType.ContinueLogin, orderRef: initialOrderRef });
+        dispatch({ type: ActionType.ContinueLogin, baseUrl, orderRef: initialOrderRef });
       } else {
-        dispatch({ type: ActionType.StartLogin });
+        dispatch({ type: ActionType.StartLogin, baseUrl });
       }
       return true;
     },
-    [canStart],
+    [baseUrl, canStart],
   );
 
   const canCancel = isStarting || collecting;
