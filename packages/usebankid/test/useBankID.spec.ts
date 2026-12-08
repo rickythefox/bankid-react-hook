@@ -3,6 +3,7 @@
  */
 import {
   authenticate401Error,
+  authenticateJsonError,
   authenticateNetworkError,
   collect401Error,
   collectFailedResponse,
@@ -16,11 +17,20 @@ import {
   setCollectedCount,
 } from "../../../mocks/mockApi";
 import { Status, useBankID } from "../src";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, MockInstance, vi } from "vitest";
+
+const BASE_URL = "https://foo.com/api";
+const USER = {
+  personalNumber: "191212121212",
+  name: "Test Testsson",
+  givenName: "Test",
+  surname: "Testsson",
+};
 
 let server: ReturnType<typeof setupServer>;
+let fetchSpy: MockInstance<Parameters<typeof fetch>, ReturnType<typeof fetch>>;
 
 beforeAll(() => {
   server = setupServer(...defaultHandlers);
@@ -32,270 +42,248 @@ afterAll(() => {
 });
 
 beforeEach(() => {
-  vi.useFakeTimers({
-    toFake: [
-      "setTimeout",
-      "clearTimeout",
-      "setImmediate",
-      "clearImmediate",
-      "setInterval",
-      "clearInterval",
-      "Date",
-      "nextTick",
-      "requestAnimationFrame",
-      "cancelAnimationFrame",
-      "requestIdleCallback",
-      "cancelIdleCallback",
-      "performance",
-      // The above excludes 'queueMicrotask' and 'hrtime'
-    ],
-    shouldAdvanceTime: true,
-  });
-
+  // Only the hook's polling timers are fake; requests and vi.waitFor use real time.
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  fetchSpy = vi.spyOn(globalThis, "fetch");
   resetCounts();
 });
 
 afterEach(() => {
-  vi.runOnlyPendingTimers();
+  cleanup();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   server.resetHandlers();
 });
 
+const requests = (endpoint: string) =>
+  fetchSpy.mock.calls.map(([input]) => String(input)).filter((url) => url.includes(`/api/${endpoint}`));
+const calls = (endpoint: string) => requests(endpoint).length;
+
+const advance = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
+type Hook = { current: ReturnType<typeof useBankID> };
+
+function start(result: Hook, orderRef?: string) {
+  let started = false;
+  act(() => {
+    started = result.current.start(orderRef);
+  });
+  return started;
+}
+
+async function startAndWaitForPolling(result: Hook) {
+  expect(start(result)).toBe(true);
+  await vi.waitFor(() => expect(result.current.loginStatus).toBe(Status.Polling));
+}
+
 describe("useBankID", () => {
   it("normal flow works", async () => {
-    const { result } = renderHook(() => useBankID("https://foo.com/api"));
+    const { result } = renderHook(() => useBankID(BASE_URL));
 
-    // Can start login
-    expect(result.current.start).toBeTruthy();
-
-    // Trigger login
-    await act(() => result.current.start!());
+    expect(start(result)).toBe(true);
+    expect(result.current.loginStatus).toBe(Status.Starting);
 
     // Can't start login while logging in
-    expect(result.current.start()).toBeFalsy();
+    expect(start(result)).toBe(false);
 
     // Gets an orderRef, autoStartToken and qr code
-    await waitFor(() => expect(result.current.data.orderRef).toBeTruthy());
-    expect(result.current.data.autoStartToken).toBeTruthy();
-    expect(result.current.data.qr).toEqual("qr-initial");
+    await vi.waitFor(() => expect(result.current.loginStatus).toBe(Status.Polling));
+    expect(result.current.data).toEqual({
+      orderRef: "orderref-123",
+      autoStartToken: "token",
+      qr: "qr-initial",
+      userData: undefined,
+    });
 
-    // Gets a qr code 2 seconds later
-    act(() => void vi.advanceTimersByTime(1900));
-    await waitFor(() => expect(result.current.data.qr).toEqual("qr-1"));
-
-    expect(result.current.loginStatus).toEqual(Status.Polling);
-
-    // Continues polling for qr codes
-    for (let i = 0; i < QRS_TO_GENERATE; i++) {
-      const lastQr = result.current.data.qr;
-      act(() => void vi.advanceTimersByTime(1000));
-      await waitFor(() => expect(result.current.data.qr).not.toBe(lastQr));
+    // Waiting for the user: a new qr code every second, a collect every 2 seconds
+    for (let second = 1; second < 2 * QRS_TO_GENERATE; second++) {
+      await advance(1000);
+      await vi.waitFor(() => expect(result.current.data.qr).toBe(`qr-${second}`));
+      expect(calls("collect")).toBe(Math.floor(second / 2));
+      expect(result.current.loginStatus).toBe(Status.Polling);
     }
 
-    // User is signing, so no more qr codes
-    act(() => void vi.advanceTimersByTime(2000));
-    await waitFor(() => expect(result.current.data.qr).toBeFalsy());
+    // The next collect says the user is signing, so the qr code is removed
+    await advance(1000);
+    await vi.waitFor(() => expect(result.current.loginStatus).toBe(Status.UserSign));
+    expect(calls("collect")).toBe(QRS_TO_GENERATE);
+    expect(result.current.data.qr).toBeUndefined();
 
-    expect(result.current.loginStatus).toEqual(Status.UserSign);
-
-    // User logs in for a few more collect calls
-    for (let i = 0; i < COLLECTS_TO_COMPLETE - QRS_TO_GENERATE + 1; i++) {
-      act(() => void vi.advanceTimersByTime(2000));
-      await waitFor(() => expect(result.current.data.userData).toBeFalsy());
+    // No more qr codes while the user signs
+    const qrCalls = calls("qr");
+    for (let collect = QRS_TO_GENERATE + 1; collect < COLLECTS_TO_COMPLETE; collect++) {
+      await advance(2000);
+      expect(calls("collect")).toBe(collect);
+      expect(result.current.loginStatus).toBe(Status.UserSign);
+      expect(result.current.data.userData).toBeUndefined();
     }
+    expect(calls("qr")).toBe(qrCalls);
 
-    // Gets user data
-    await waitFor(() => expect(result.current.data.userData).toBeTruthy());
+    // Gets user data with the JWT token
+    await advance(2000);
+    await vi.waitFor(() => expect(result.current.loginStatus).toBe(Status.Complete));
+    expect(result.current.data.userData).toEqual({ ...USER, token: "jwt" });
+    expect(result.current.data.qr).toBeUndefined();
 
-    // Gets JWT token
-    await waitFor(() => expect(result.current.data?.userData?.token).toEqual("jwt"));
+    // Polling has stopped
+    await advance(10000);
+    expect(calls("collect")).toBe(COLLECTS_TO_COMPLETE);
+    expect(calls("qr")).toBe(qrCalls);
 
-    expect(result.current.loginStatus).toEqual(Status.Complete);
-
-    // Can log in again
-    expect(result.current.start).toBeTruthy();
+    // A completed login is reset before a new one
+    expect(start(result)).toBe(false);
+    act(() => result.current.reset());
+    expect(result.current.loginStatus).toBe(Status.None);
+    expect(result.current.data.userData).toBeUndefined();
+    expect(start(result)).toBe(true);
   });
 
   it("continuation flow works", async () => {
-    setCollectedCount(5);
+    setCollectedCount(QRS_TO_GENERATE);
 
-    const { result } = renderHook(() => useBankID("https://foo.com/api"));
+    const { result } = renderHook(() => useBankID(BASE_URL));
 
-    // Can start login
-    expect(result.current.start).toBeTruthy();
-
-    // Trigger login
-    await act(() => result.current.start!("orderref-123"));
+    expect(start(result, "orderref-123")).toBe(true);
+    expect(result.current.loginStatus).toBe(Status.Polling);
+    expect(result.current.data.orderRef).toBe("orderref-123");
 
     // Can't start login while logging in
-    expect(result.current.start()).toBeFalsy();
+    expect(start(result)).toBe(false);
 
-    expect(result.current.loginStatus).toEqual(Status.Polling);
+    // The user is signing
+    await advance(2000);
+    await vi.waitFor(() => expect(result.current.loginStatus).toBe(Status.UserSign));
 
-    // User is signing, so no more qr codes
-    act(() => void vi.advanceTimersByTime(4000));
-    await waitFor(() => expect(result.current.data.qr).toBeFalsy());
-
-    // User logs in for two more collect calls
-    for (let i = 0; i < 2; i++) {
-      act(() => void vi.advanceTimersByTime(2000));
-      await waitFor(() => expect(result.current.data.userData).toBeFalsy());
+    for (let collect = QRS_TO_GENERATE + 2; collect < COLLECTS_TO_COMPLETE; collect++) {
+      await advance(2000);
+      expect(result.current.data.userData).toBeUndefined();
     }
 
-    // Gets user data
-    await waitFor(() => expect(result.current.data.userData).toBeTruthy());
+    // Gets user data with the JWT token
+    await advance(2000);
+    await vi.waitFor(() => expect(result.current.loginStatus).toBe(Status.Complete));
+    expect(result.current.data.userData).toEqual({ ...USER, token: "jwt" });
 
-    // Gets JWT token
-    await waitFor(() => expect(result.current.data?.userData?.token).toEqual("jwt"));
-
-    expect(result.current.loginStatus).toEqual(Status.Complete);
-
-    // Can log in again
-    expect(result.current.start).toBeTruthy();
+    // A continued login does not authenticate again and shows no qr code
+    expect(calls("authenticate")).toBe(0);
+    expect(calls("qr")).toBe(0);
   });
 
-  it("failed login signals failure", async () => {
+  it("failed login signals failure and stops polling", async () => {
     server.use(...collectFailedResponse);
-    setCollectedCount(5);
 
-    const { result } = renderHook(() => useBankID("https://foo.com/api"));
+    const { result } = renderHook(() => useBankID(BASE_URL));
 
-    // Trigger login
-    await act(() => result.current.start!("orderref-123"));
+    start(result, "orderref-123");
+    await advance(2000);
+    await vi.waitFor(() => expect(result.current.loginStatus).toBe(Status.Failed));
 
-    // User is signing, so no more qr codes
-    act(() => void vi.advanceTimersByTime(4000));
-    await waitFor(() => expect(result.current.data.qr).toBeFalsy());
+    await advance(10000);
+    expect(calls("collect")).toBe(1);
 
-    // User logs in for two more collect calls
-    for (let i = 0; i < 2; i++) {
-      act(() => void vi.advanceTimersByTime(2000));
-      await waitFor(() => expect(result.current.data.userData).toBeFalsy());
-    }
-
-    // Gets failed login status
-    await waitFor(() => expect(result.current.loginStatus).toEqual(Status.Failed));
+    // Can start again after a failure
+    expect(start(result)).toBe(true);
   });
 
   it("can cancel login", async () => {
-    const { result } = renderHook(() => useBankID("https://foo.com/api"));
+    const { result } = renderHook(() => useBankID(BASE_URL));
 
-    // Trigger login
-    result.current.start!();
-    // Wait for orderRef
-    await waitFor(() => expect(result.current.data.orderRef).toBeTruthy());
+    await startAndWaitForPolling(result);
+    const collectCalls = calls("collect");
+    const qrCalls = calls("qr");
 
-    expect(result.current.loginStatus).toEqual(Status.Polling);
+    let cancelled = false;
+    act(() => {
+      cancelled = result.current.cancel();
+    });
+    expect(cancelled).toBe(true);
+    expect(result.current.loginStatus).toBe(Status.Cancelling);
+    expect(result.current.data.qr).toBeUndefined();
+    expect(result.current.cancel()).toBe(false);
 
-    // Cancel login
-    await act(() => result.current.cancel!());
-    expect(result.current.cancel()).toBeFalsy();
+    await vi.waitFor(() => expect(result.current.loginStatus).toBe(Status.Cancelled));
+    expect(requests("cancel")).toEqual([`${BASE_URL}/cancel?orderRef=orderref-123`]);
 
-    // No qr codes are generated
-    act(() => void vi.advanceTimersByTime(2000));
-    await waitFor(() => expect(result.current.data.qr).toBeFalsy());
-    expect(result.current.loginStatus).toEqual(Status.Cancelled);
+    // No more polling
+    await advance(10000);
+    expect(calls("collect")).toBe(collectCalls);
+    expect(calls("qr")).toBe(qrCalls);
   });
 
-  it("provides an error message on authenticate network error", async () => {
-    server.use(...authenticateNetworkError);
+  it("can cancel login before authenticate responds", async () => {
+    const { result } = renderHook(() => useBankID(BASE_URL));
 
-    const { result } = renderHook(() => useBankID("https://foo.com/api"));
+    start(result);
+    let cancelled = false;
+    act(() => {
+      cancelled = result.current.cancel();
+    });
+    expect(cancelled).toBe(true);
+    expect(result.current.loginStatus).toBe(Status.Cancelled);
 
-    // Trigger login
-    result.current.start!();
-
-    // Wait for error
-    await waitFor(() => expect(result.current.errorMessage).toMatch("Error when calling authenticate"));
-    expect(result.current.loginStatus).toEqual(Status.Failed);
+    // The authenticate request is aborted and its response is ignored
+    await fetchSpy.mock.results[0].value.catch(() => undefined);
+    await advance(10000);
+    expect(result.current.loginStatus).toBe(Status.Cancelled);
+    expect(result.current.data.orderRef).toBeUndefined();
+    expect(calls("cancel")).toBe(0);
+    expect(calls("collect")).toBe(0);
+    expect(calls("qr")).toBe(0);
   });
 
-  it("provides an error message on authenticate fail", async () => {
-    server.use(...authenticate401Error);
+  it("stops polling on unmount", async () => {
+    const { result, unmount } = renderHook(() => useBankID(BASE_URL));
 
-    const { result } = renderHook(() => useBankID("https://foo.com/api"));
+    await startAndWaitForPolling(result);
+    unmount();
+    const callCount = fetchSpy.mock.calls.length;
 
-    // Trigger login
-    result.current.start!();
-
-    // Wait for error
-    await waitFor(() => expect(result.current.errorMessage).toMatch("Error when calling authenticate"));
-    expect(result.current.loginStatus).toEqual(Status.Failed);
+    await advance(10000);
+    expect(fetchSpy.mock.calls.length).toBe(callCount);
   });
 
-  it("provides an error message on collect network error", async () => {
-    server.use(...collectNetworkError);
+  it.each([
+    ["network error", authenticateNetworkError],
+    ["401 response", authenticate401Error],
+    ["error response with a JSON body", authenticateJsonError],
+  ])("provides an error message on authenticate %s", async (_name, handlers) => {
+    server.use(...handlers);
 
-    const { result } = renderHook(() => useBankID("https://foo.com/api"));
+    const { result } = renderHook(() => useBankID(BASE_URL));
 
-    // Trigger login
-    result.current.start!();
+    start(result);
 
-    // Gets an orderRef
-    await waitFor(() => expect(result.current.data.orderRef).toBeTruthy());
+    await vi.waitFor(() => expect(result.current.errorMessage).toBe("Error when calling authenticate"));
+    expect(result.current.loginStatus).toBe(Status.Failed);
 
-    // Wait 2s
-    act(() => void vi.advanceTimersByTime(2000));
-
-    // Wait for error
-    await waitFor(() => expect(result.current.errorMessage).toMatch("Error when calling collect"));
-    expect(result.current.loginStatus).toEqual(Status.Failed);
+    await advance(10000);
+    expect(calls("collect")).toBe(0);
+    expect(calls("qr")).toBe(0);
   });
 
-  it("provides an error message on collect fail", async () => {
-    server.use(...collect401Error);
+  it.each([
+    ["collect", "network error", collectNetworkError, 2000],
+    ["collect", "401 response", collect401Error, 2000],
+    ["qr", "network error", qrNetworkError, 1000],
+    ["qr", "401 response", qr401Error, 1000],
+  ] as const)("provides an error message on %s %s", async (endpoint, _name, handlers, interval) => {
+    server.use(...handlers);
 
-    const { result } = renderHook(() => useBankID("https://foo.com/api"));
+    const { result } = renderHook(() => useBankID(BASE_URL));
 
-    // Trigger login
-    result.current.start!();
+    await startAndWaitForPolling(result);
+    await advance(interval);
 
-    // Gets an orderRef
-    await waitFor(() => expect(result.current.data.orderRef).toBeTruthy());
+    await vi.waitFor(() => expect(result.current.errorMessage).toBe(`Error when calling ${endpoint}`));
+    expect(result.current.loginStatus).toBe(Status.Failed);
+    expect(result.current.data.qr).toBeUndefined();
 
-    // Wait 2s
-    act(() => void vi.advanceTimersByTime(2000));
-
-    // Wait for error
-    await waitFor(() => expect(result.current.errorMessage).toMatch("Error when calling collect"));
-    expect(result.current.loginStatus).toEqual(Status.Failed);
-  });
-
-  it("provides an error message on qr network error", async () => {
-    server.use(...qrNetworkError);
-
-    const { result } = renderHook(() => useBankID("https://foo.com/api"));
-
-    // Trigger login
-    result.current.start!();
-
-    // Gets an orderRef
-    await waitFor(() => expect(result.current.data.orderRef).toBeTruthy());
-
-    // Wait 2s
-    act(() => void vi.advanceTimersByTime(2000));
-
-    // Wait for error
-    await waitFor(() => expect(result.current.errorMessage).toMatch("Error when calling qr"));
-    expect(result.current.loginStatus).toEqual(Status.Failed);
-  });
-
-  it("provides an error message on qr fail", async () => {
-    server.use(...qr401Error);
-
-    const { result } = renderHook(() => useBankID("https://foo.com/api"));
-
-    // Trigger login
-    result.current.start!();
-
-    // Gets an orderRef
-    await waitFor(() => expect(result.current.data.orderRef).toBeTruthy());
-
-    // Wait 2s
-    act(() => void vi.advanceTimersByTime(2000));
-
-    // Wait for error
-    await waitFor(() => expect(result.current.errorMessage).toMatch("Error when calling qr"));
-    expect(result.current.loginStatus).toEqual(Status.Failed);
+    // Polling has stopped
+    const callCount = fetchSpy.mock.calls.length;
+    await advance(10000);
+    expect(fetchSpy.mock.calls.length).toBe(callCount);
   });
 });

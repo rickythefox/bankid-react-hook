@@ -5,7 +5,7 @@ import QRCode from "react-qr-code";
 
 function App() {
   const [baseUrl, setBaseUrl] = useState<string>("https://foo.com/api");
-  const { data, start, cancel, errorMessage, loginStatus } = useBankID(baseUrl);
+  const { data, start, cancel, reset, errorMessage, loginStatus } = useBankID(baseUrl);
 
   const onChangeBaseUrl = (e: ChangeEvent<HTMLInputElement>) => {
     const urlPattern = /https?:\/\/(\w+:?\w*)?(\S+)(:\d+)?(\/|\/([\w#!:.?+=&%\-/]))?/;
@@ -37,8 +37,9 @@ function App() {
       ) : (
         <div>Waiting for user data...</div>
       )}
-      {start && <button onClick={() => start()}>Authenticate</button>}
-      {cancel && <button onClick={cancel}>Cancel</button>}
+      <button onClick={() => start()}>Authenticate</button>
+      <button onClick={cancel}>Cancel</button>
+      <button onClick={reset}>Reset</button>
       {errorMessage && <div>Error: {errorMessage}</div>}
     </>
   );
