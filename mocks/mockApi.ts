@@ -121,3 +121,9 @@ export const collectFailedResponse = [
     });
   }),
 ];
+
+export const authenticateJsonError = [
+  http?.post(/.*foo.com\/api\/authenticate/, (_info) => {
+    return HttpResponse.json({ message: "Internal error" }, { status: 500 });
+  }),
+];

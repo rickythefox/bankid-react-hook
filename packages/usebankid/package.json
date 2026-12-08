@@ -10,15 +10,21 @@
     "bankid"
   ],
   "private": false,
-  "version": "0.1.5",
+  "version": "0.2.0",
   "type": "module",
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/esm/index.d.ts",
   "exports": {
     ".": {
-      "require": "./dist/cjs/index.js",
-      "import": "./dist/esm/index.js"
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     },
     "./src": {
       "import": "./src/index.ts"
@@ -34,13 +40,12 @@
     "typecheck": "tsc --noEmit",
     "format": "prettier --write ./src",
     "build": "pnpm build:cjs && pnpm build:esm",
-    "build:cjs": "tsc -p tsconfig.build.json --module commonjs --outDir dist/cjs --target es5",
+    "build:cjs": "tsc -p tsconfig.build.json --module commonjs --outDir dist/cjs --target es5 && node -e \"require('fs').writeFileSync('dist/cjs/package.json', JSON.stringify({ type: 'commonjs' }))\"",
     "build:esm": "tsc -p tsconfig.build.json --module esNext --outDir dist/esm --target es6",
     "publish:package": "pnpm publish --no-git-checks",
     "clean": "rimraf -rf ./dist"
   },
-  "dependencies": {
-  },
+  "dependencies": {},
   "peerDependencies": {
     "react": "^16.8.0  || ^17.0.0 || ^18.0.0",
     "react-dom": "^16.8.0  || ^17.0.0 || ^18.0.0"
@@ -58,9 +63,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/rickythefox/usebankid-react-hook/tree/master/packages/usebankid"
+    "url": "git+https://github.com/rickythefox/bankid-react-hook.git",
+    "directory": "packages/usebankid"
   },
   "bugs": {
-    "url": "https://github.com/rickythefox/usebankid-react-hook/issues"
+    "url": "https://github.com/rickythefox/bankid-react-hook/issues"
   }
 }

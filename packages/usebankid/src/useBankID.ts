@@ -1,102 +1,112 @@
-import { ActionType, reducer } from "./reducer";
-import { Status } from "./types";
+import { ActionType, isCollecting, reducer } from "./reducer.js";
+import { Status } from "./types.js";
 import { useCallback, useEffect, useMemo, useReducer } from "react";
 
-async function fetchData(url: string, options?: RequestInit, searchParams?: Record<string, any>) {
+const COLLECT_INTERVAL_MS = 2000;
+const QR_INTERVAL_MS = 1000;
+
+async function fetchData(
+  url: string,
+  signal: AbortSignal | undefined,
+  options?: RequestInit,
+  searchParams?: Record<string, string>,
+) {
   const res = await fetch(searchParams ? `${url}?${new URLSearchParams(searchParams).toString()}` : url, {
     ...options,
+    signal,
   });
+  if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
   return res.json();
 }
 
 export function useBankID(baseUrl: string) {
   baseUrl = baseUrl.replace(/\/$/, "");
   const [state, dispatch] = useReducer(reducer, { status: Status.None });
-  const { status, orderRef, qr, userData, autoStartToken, error, errorMessage, token, collectInterval, qrInterval } =
-    state;
+  // Requests go to the URL the login was started with, so a later baseUrl change never sends this orderRef elsewhere.
+  const { status, baseUrl: loginUrl = "", orderRef = "", qr, withQr, userData, autoStartToken, errorMessage } = state;
 
-  const callAuthenticate = useCallback(() => {
-    fetchData(`${baseUrl}/authenticate`, { method: "POST" })
-      .then((data) => dispatch({ type: ActionType.UpdateAuthenticationData, ...data }))
-      .catch((error) => dispatch({ type: ActionType.Error, error, errorMessage: "Error when calling authenticate" }));
-  }, [baseUrl]);
+  const isStarting = status === Status.Starting;
+  const collecting = isCollecting(status);
+  const generatingQrCodes = status === Status.Polling && !!withQr;
+  const isCancelling = status === Status.Cancelling;
 
-  const startCollecting = useCallback(() => {
-    return setInterval(() => {
-      fetchData(`${baseUrl}/collect`, undefined, { orderRef: orderRef })
-        .then((data) => {
-          if (data.hintCode === "userSign") {
-            dispatch({ type: ActionType.UpdateLoginStatus, status: Status.UserSign });
-          } else if (data.status === "complete") {
-            dispatch({
-              type: ActionType.UpdateUserData,
-              data: data.completionData.user,
-              token: data.token,
-            });
-          } else if (data.status === "failed") {
-            dispatch({ type: ActionType.UpdateLoginStatus, status: Status.Failed });
-          }
-        })
-        .catch((error) => dispatch({ type: ActionType.Error, error, errorMessage: "Error when calling collect" }));
-    }, 2000);
-  }, [baseUrl, orderRef]);
-
-  const startGeneratingQrCodes = useCallback(() => {
-    return setInterval(() => {
-      fetchData(`${baseUrl}/qr`, undefined, { orderRef: orderRef })
-        .then((data) => dispatch({ type: ActionType.UpdateQr, qr: data.qr }))
-        .catch((error) => dispatch({ type: ActionType.Error, error, errorMessage: "Error when calling qr" }));
-    }, 1000);
-  }, [baseUrl, orderRef]);
-
-  const cancelLogin = useCallback(() => {
-    fetchData(`${baseUrl}/cancel`, { method: "POST" }, { orderRef: orderRef })
-      .then(() => dispatch({ type: ActionType.UpdateLoginStatus, status: Status.Cancelled }))
-      .catch((error) => dispatch({ type: ActionType.Error, error, errorMessage: "Error when calling cancel" }));
-  }, [baseUrl, orderRef]);
+  // Every effect below owns its timers and requests and stops them in its cleanup, so nothing keeps running
+  // after the status moves on or the component unmounts.
 
   useEffect(() => {
-    switch (status) {
-      case Status.Starting:
-        callAuthenticate();
-        break;
-      case Status.Continuing:
+    if (!isStarting) return;
+    const controller = new AbortController();
+    fetchData(`${loginUrl}/authenticate`, controller.signal, { method: "POST" })
+      .then((data) => {
+        if (controller.signal.aborted) return;
         dispatch({
-          type: ActionType.UpdateIntervalIds,
-          collectInterval: startCollecting(),
+          type: ActionType.UpdateAuthenticationData,
+          orderRef: data.orderRef,
+          autoStartToken: data.autoStartToken,
+          qr: data.qr,
         });
-        break;
-      case Status.Started: {
-        dispatch({
-          type: ActionType.UpdateIntervalIds,
-          collectInterval: startCollecting(),
-          qrInterval: startGeneratingQrCodes(),
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        dispatch({ type: ActionType.Error, error, errorMessage: "Error when calling authenticate" });
+      });
+    return () => controller.abort();
+  }, [loginUrl, isStarting]);
+
+  useEffect(() => {
+    if (!collecting) return;
+    const controller = new AbortController();
+    const interval = setInterval(() => {
+      fetchData(`${loginUrl}/collect`, controller.signal, undefined, { orderRef })
+        .then((data) => {
+          if (controller.signal.aborted) return;
+          if (data.status === "complete") {
+            dispatch({ type: ActionType.UpdateUserData, data: data.completionData.user, token: data.token });
+          } else if (data.status === "failed") {
+            dispatch({ type: ActionType.LoginFailed });
+          } else if (data.hintCode === "userSign") {
+            dispatch({ type: ActionType.UserSign });
+          }
+        })
+        .catch((error) => {
+          if (controller.signal.aborted) return;
+          dispatch({ type: ActionType.Error, error, errorMessage: "Error when calling collect" });
         });
-        break;
-      }
-      case Status.UserSign:
-        clearInterval(qrInterval);
-        break;
-      case Status.Cancelling:
-        cancelLogin();
-        break;
-      case Status.Complete:
-      case Status.Failed:
-      case Status.Cancelled:
-        clearInterval(collectInterval);
-        clearInterval(qrInterval);
-        break;
-    }
-  }, [
-    baseUrl,
-    callAuthenticate,
-    startCollecting,
-    startGeneratingQrCodes,
-    cancelLogin,
-    status,
-    collectInterval,
-    qrInterval,
-  ]);
+    }, COLLECT_INTERVAL_MS);
+    return () => {
+      clearInterval(interval);
+      controller.abort();
+    };
+  }, [loginUrl, orderRef, collecting]);
+
+  useEffect(() => {
+    if (!generatingQrCodes) return;
+    const controller = new AbortController();
+    const interval = setInterval(() => {
+      fetchData(`${loginUrl}/qr`, controller.signal, undefined, { orderRef })
+        .then((data) => {
+          if (controller.signal.aborted) return;
+          dispatch({ type: ActionType.UpdateQr, qr: data.qr });
+        })
+        .catch((error) => {
+          if (controller.signal.aborted) return;
+          dispatch({ type: ActionType.Error, error, errorMessage: "Error when calling qr" });
+        });
+    }, QR_INTERVAL_MS);
+    return () => {
+      clearInterval(interval);
+      controller.abort();
+    };
+  }, [loginUrl, orderRef, generatingQrCodes]);
+
+  useEffect(() => {
+    if (!isCancelling) return;
+    // Not aborted on cleanup: the order must be cancelled at the backend even if the component unmounts.
+    // A response that arrives late is ignored by the reducer.
+    fetchData(`${loginUrl}/cancel`, undefined, { method: "POST" }, { orderRef })
+      .then(() => dispatch({ type: ActionType.LoginCancelled }))
+      .catch((error) => dispatch({ type: ActionType.Error, error, errorMessage: "Error when calling cancel" }));
+  }, [loginUrl, orderRef, isCancelling]);
 
   const canStart = [Status.None, Status.Failed, Status.Cancelled].includes(status);
   const start = useCallback(
@@ -104,16 +114,16 @@ export function useBankID(baseUrl: string) {
       if (!canStart) return false;
 
       if (initialOrderRef) {
-        dispatch({ type: ActionType.ContinueLogin, orderRef: initialOrderRef });
+        dispatch({ type: ActionType.ContinueLogin, baseUrl, orderRef: initialOrderRef });
       } else {
-        dispatch({ type: ActionType.StartLogin });
+        dispatch({ type: ActionType.StartLogin, baseUrl });
       }
       return true;
     },
-    [canStart],
+    [baseUrl, canStart],
   );
 
-  const canCancel = [Status.Starting, Status.Started, Status.Polling, Status.UserSign].includes(status);
+  const canCancel = isStarting || collecting;
   const cancel = useCallback(() => {
     if (!canCancel) return false;
 
@@ -125,7 +135,10 @@ export function useBankID(baseUrl: string) {
     dispatch({ type: ActionType.Reset });
   }, []);
 
-  const data = useMemo(() => ({ orderRef, qr, autoStartToken, userData }), [orderRef, qr, autoStartToken, userData]);
+  const data = useMemo(
+    () => ({ orderRef: state.orderRef, qr, autoStartToken, userData }),
+    [state.orderRef, qr, autoStartToken, userData],
+  );
 
   return {
     data,

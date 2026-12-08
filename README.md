@@ -17,7 +17,7 @@ Uses vite for bundling, pnpm for package management.
 
 ```bash
 pnpm install
-pnpm dev
+pnpm demo
 ```
 
 ### Testing
