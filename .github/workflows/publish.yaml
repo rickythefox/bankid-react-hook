@@ -2,6 +2,9 @@ name: Publish Package to npmjs
 on:
   release:
     types: [published]
+permissions:
+  id-token: write # npm trusted publishing (OIDC)
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -10,16 +13,17 @@ jobs:
       - uses: pnpm/action-setup@v2
         with:
           version: 8
-      # Setup .npmrc file to publish to npm
-      - uses: actions/setup-node@v3
+      # Trusted publishing needs Node >= 22.14 and npm >= 11.5.1
+      - uses: actions/setup-node@v4
         with:
-          node-version: '20.x'
+          node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
+      - name: Run tests
+        run: pnpm vitest run
       - name: Build
         run: pnpm build:package
       - name: Publish to npm
-        run: pnpm publish:package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        working-directory: packages/usebankid
+        run: npm publish
