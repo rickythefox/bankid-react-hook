@@ -1,6 +1,7 @@
 import { ActionType, isCollecting, reducer } from "./reducer.js";
 import { Status } from "./types.js";
-import { useCallback, useEffect, useMemo, useReducer } from "react";
+// Default import: in native Node ESM, early React 16 releases (16.8.0 tested) have no named exports.
+import React from "react";
 
 const COLLECT_INTERVAL_MS = 2000;
 const QR_INTERVAL_MS = 1000;
@@ -20,8 +21,8 @@ async function fetchData(
 }
 
 export function useBankID(baseUrl: string) {
-  baseUrl = baseUrl.replace(/\/$/, "");
-  const [state, dispatch] = useReducer(reducer, { status: Status.None });
+  const startUrl = baseUrl.replace(/\/$/, "");
+  const [state, dispatch] = React.useReducer(reducer, { status: Status.None });
   // Requests go to the URL the login was started with, so a later baseUrl change never sends this orderRef elsewhere.
   const { status, baseUrl: loginUrl = "", orderRef = "", qr, withQr, userData, autoStartToken, errorMessage } = state;
 
@@ -33,7 +34,7 @@ export function useBankID(baseUrl: string) {
   // Every effect below owns its timers and requests and stops them in its cleanup, so nothing keeps running
   // after the status moves on or the component unmounts.
 
-  useEffect(() => {
+  React.useEffect(() => {
     if (!isStarting) return;
     const controller = new AbortController();
     fetchData(`${loginUrl}/authenticate`, controller.signal, { method: "POST" })
@@ -53,7 +54,7 @@ export function useBankID(baseUrl: string) {
     return () => controller.abort();
   }, [loginUrl, isStarting]);
 
-  useEffect(() => {
+  React.useEffect(() => {
     if (!collecting) return;
     const controller = new AbortController();
     const interval = setInterval(() => {
@@ -79,7 +80,7 @@ export function useBankID(baseUrl: string) {
     };
   }, [loginUrl, orderRef, collecting]);
 
-  useEffect(() => {
+  React.useEffect(() => {
     if (!generatingQrCodes) return;
     const controller = new AbortController();
     const interval = setInterval(() => {
@@ -99,7 +100,7 @@ export function useBankID(baseUrl: string) {
     };
   }, [loginUrl, orderRef, generatingQrCodes]);
 
-  useEffect(() => {
+  React.useEffect(() => {
     if (!isCancelling) return;
     // Not aborted on cleanup: the order must be cancelled at the backend even if the component unmounts.
     // A response that arrives late is ignored by the reducer.
@@ -109,33 +110,33 @@ export function useBankID(baseUrl: string) {
   }, [loginUrl, orderRef, isCancelling]);
 
   const canStart = [Status.None, Status.Failed, Status.Cancelled].includes(status);
-  const start = useCallback(
+  const start = React.useCallback(
     (initialOrderRef: string = "") => {
       if (!canStart) return false;
 
       if (initialOrderRef) {
-        dispatch({ type: ActionType.ContinueLogin, baseUrl, orderRef: initialOrderRef });
+        dispatch({ type: ActionType.ContinueLogin, baseUrl: startUrl, orderRef: initialOrderRef });
       } else {
-        dispatch({ type: ActionType.StartLogin, baseUrl });
+        dispatch({ type: ActionType.StartLogin, baseUrl: startUrl });
       }
       return true;
     },
-    [baseUrl, canStart],
+    [startUrl, canStart],
   );
 
   const canCancel = isStarting || collecting;
-  const cancel = useCallback(() => {
+  const cancel = React.useCallback(() => {
     if (!canCancel) return false;
 
     dispatch({ type: ActionType.CancelLogin });
     return true;
   }, [canCancel]);
 
-  const reset = useCallback(() => {
+  const reset = React.useCallback(() => {
     dispatch({ type: ActionType.Reset });
   }, []);
 
-  const data = useMemo(
+  const data = React.useMemo(
     () => ({ orderRef: state.orderRef, qr, autoStartToken, userData }),
     [state.orderRef, qr, autoStartToken, userData],
   );
