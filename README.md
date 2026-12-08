@@ -21,7 +21,7 @@ Installation, usage, the API and the backend endpoints the hook calls: see the [
 
 ## Development
 
-Needs Node.js 22.12 or later and pnpm 12. The versions used are in `.tool-versions`; with [asdf](https://asdf-vm.com), run `asdf install`.
+Needs Node.js 22.22.2 or later on 22, 24.15.0 or later on 24, or 26 and later (the range jsdom, used by the tests, supports), and pnpm 12. The versions used are in `.tool-versions`; with [asdf](https://asdf-vm.com), run `asdf install`.
 
 ```bash
 pnpm install
